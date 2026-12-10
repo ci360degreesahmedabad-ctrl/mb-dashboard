@@ -722,11 +722,12 @@ function unpackSite(s) {
     saveCachedPhotosForSite(siteCode, serverImgs);
   }
 
+  const hasMonthlyRate = s.monthly_rate !== undefined && s.monthly_rate !== null && s.monthly_rate !== '' && Number(s.monthly_rate) > 0;
   return {
     ...s,
     ppt_images: finalImgs || [],
     ppt_availability: f.ppt_availability || s.ppt_availability || s.availability || '',
-    ppt_rate: f.ppt_rate || s.ppt_rate || s.monthly_rate || ''
+    ppt_rate: hasMonthlyRate ? s.monthly_rate : (f.ppt_rate || s.ppt_rate || s.monthly_rate || '')
   };
 }
 
@@ -2797,7 +2798,7 @@ function SitesView() {
                       );
                     })()}
                   </td>
-                  <td><b>{money(s.ppt_rate || s.monthly_rate)}</b></td>
+                  <td><b>{money(Number(s.monthly_rate) > 0 ? s.monthly_rate : (s.ppt_rate || s.monthly_rate))}</b></td>
                   <td>
                     <button
                       type="button"
@@ -2875,7 +2876,7 @@ function SitesView() {
                   </div>
                   <div className="scooh-field">
                     <label>Monthly Rate (₹)</label>
-                    <input name="monthly_rate" type="number" defaultValue={edit.monthly_rate ?? 0} placeholder="250000" />
+                    <input name="monthly_rate" type="number" defaultValue={(edit.monthly_rate !== undefined && edit.monthly_rate !== null && Number(edit.monthly_rate) > 0) ? edit.monthly_rate : (edit.ppt_rate || edit.monthly_rate || 0)} placeholder="250000" />
                   </div>
                   <div className="scooh-field">
                     <label>Availability</label>

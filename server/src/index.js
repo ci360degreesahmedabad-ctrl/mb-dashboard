@@ -4286,6 +4286,10 @@ app.post('/api/:entity', auth, notViewer, async (req, res) => {
         data.end_date = d.toISOString().slice(0, 10);
       }
     }
+    if (req.params.entity === 'sites' && data.monthly_rate !== undefined) {
+      const numericRate = Number(data.monthly_rate || 0);
+      data.monthly_rate = Number.isFinite(numericRate) ? numericRate : 0;
+    }
     const keys = Object.keys(data);
     if (!keys.length) return res.status(400).json({ message: 'No valid fields' });
     const sql = `INSERT INTO \`${e.table}\` (${keys.map(k => '`' + k + '`').join(',')},created_at,updated_at) VALUES (${keys.map(() => '?').join(',')},NOW(),NOW())`;
@@ -4364,6 +4368,22 @@ app.put('/api/:entity/:id', auth, notViewer, async (req, res) => {
     if (data.revenue && !data.total_amount) data.total_amount = data.revenue;
     if (data.display && !data.campaign_name) data.campaign_name = data.display;
     if (data.campaign_name && !data.display) data.display = data.campaign_name;
+  }
+  if (req.params.entity === 'sites' && data.monthly_rate !== undefined) {
+    const numericRate = Number(data.monthly_rate || 0);
+    data.monthly_rate = Number.isFinite(numericRate) ? numericRate : 0;
+    const rawFlags = data.flags !== undefined ? data.flags : before.flags;
+    let existingFlags = {};
+    try {
+      existingFlags = typeof rawFlags === 'string'
+        ? JSON.parse(rawFlags || '{}')
+        : (rawFlags && typeof rawFlags === 'object' ? rawFlags : {});
+    } catch { existingFlags = {}; }
+    if (Array.isArray(existingFlags)) existingFlags = { ppt_images: existingFlags };
+    data.flags = JSON.stringify({
+      ...existingFlags,
+      ppt_rate: data.monthly_rate
+    });
   }
   const keys = Object.keys(data);
   if (keys.length) await q(`UPDATE \`${e.table}\` SET ${keys.map(k => '`' + k + '`=?').join(',')},updated_at=NOW() WHERE id=?`, [...keys.map(k => data[k]), req.params.id]);
