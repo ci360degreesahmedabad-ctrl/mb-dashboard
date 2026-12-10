@@ -18,6 +18,6 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "overrides": {
-    "qs": "^6.16.0"
+    "qs": "^6.16.1"
   }
 }
