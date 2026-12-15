@@ -42,9 +42,11 @@ app.use(cors({origin:true,credentials:true}));
 app.use(express.json({limit:'10mb'}));
 registerPublicRoutes(app, { auth, admin, managerOrAdmin, notifySitesUpdated });
 app.use((req, res, next) => {
-  res.setTimeout(25000, () => {
+  const url = req.originalUrl || req.url || '';
+  const timeoutMs = (url.includes('/ppt-converter/') || url.includes('/excel-converter/')) ? 600000 : 25000;
+  res.setTimeout(timeoutMs, () => {
     if (!res.headersSent) {
-      console.warn(`[Timeout] Request timed out: ${req.method} ${req.originalUrl || req.url}`);
+      console.warn(`[Timeout] Request timed out: ${req.method} ${url}`);
       res.status(504).json({ message: 'Request timeout' });
     }
   });
@@ -1062,6 +1064,76 @@ const pptMultiUpload = upload.fields([
   { name: 'excelFile', maxCount: 1 }
 ]);
 
+const conversionJobs = new Map();
+
+function pruneConversionJobs() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, job] of conversionJobs.entries()) {
+    if ((job.updatedAt || job.createdAt) < cutoff) {
+      conversionJobs.delete(id);
+    }
+  }
+}
+
+function runConversionJob({ pythonBin, args, outputPath, cleanupPaths, buildSuccessResult, missingModuleHint, defaultError, logTag }, onDone) {
+  execFile(pythonBin, args, { maxBuffer: 50 * 1024 * 1024, timeout: 600000 }, (err, stdout, stderr) => {
+    for (const p of cleanupPaths) {
+      if (p) { try { fs.unlinkSync(p); } catch (_) {} }
+    }
+
+    const resultJsonPath = outputPath + '.json';
+    let result = null;
+
+    if (fs.existsSync(resultJsonPath)) {
+      try {
+        result = JSON.parse(fs.readFileSync(resultJsonPath, 'utf8'));
+        try { fs.unlinkSync(resultJsonPath); } catch (_) {}
+      } catch (fErr) {
+        console.warn(`[${logTag}] Result file parse notice:`, fErr.message);
+      }
+    }
+
+    if (!result && stdout && stdout.trim()) {
+      try {
+        result = JSON.parse(stdout.trim());
+      } catch (_) {}
+    }
+
+    if (err || (result && !result.success)) {
+      let errMsg = (result && result.error) || (stderr && stderr.trim()) || (err && err.message) || defaultError;
+      if (err && err.code === 'ENOENT') {
+        errMsg = `Python runtime (${pythonBin}) was not found on this server. Please install python3.`;
+      } else if (err && err.killed) {
+        errMsg = 'Conversion exceeded the 10-minute server processing limit. Please split very large presentations into smaller batches.';
+      } else if (missingModuleHint && errMsg.includes('No module named') && errMsg.includes(missingModuleHint.module)) {
+        errMsg = missingModuleHint.message;
+      }
+      console.error(`[${logTag} Error]`, errMsg, stderr);
+      return onDone(errMsg, null);
+    }
+
+    if (!result) {
+      return onDone('Conversion completed but output result was empty.', null);
+    }
+
+    onDone(null, buildSuccessResult(result));
+  });
+}
+
+app.get(['/api/ppt-converter/jobs/:jobId', '/api/excel-converter/jobs/:jobId'], auth, (req, res) => {
+  const job = conversionJobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ status: 'error', message: 'Conversion job not found or expired.' });
+  }
+  if (job.status === 'done') {
+    return res.json({ status: 'done', result: job.result });
+  }
+  if (job.status === 'error') {
+    return res.json({ status: 'error', message: job.message });
+  }
+  return res.json({ status: 'processing' });
+});
+
 app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
   const mainFile = req.files?.file?.[0] || req.file;
   if (!mainFile) {
@@ -1132,50 +1204,44 @@ app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
     args.push('--sheet', String(req.body.sheetName));
   }
 
-  execFile(pythonBin, args, { maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
-    // Clean up uploaded temp files
-    try { fs.unlinkSync(inputPath); } catch (_) {}
-    if (companionFile?.path) { try { fs.unlinkSync(companionFile.path); } catch (_) {} }
+  const jobConfig = {
+    pythonBin,
+    args,
+    outputPath,
+    cleanupPaths: [inputPath, companionFile?.path],
+    missingModuleHint: {
+      module: 'pptx',
+      message: 'Missing required python-pptx library on server. Please run: pip install python-pptx Pillow openpyxl xlrd'
+    },
+    defaultError: 'Conversion processing failed.',
+    logTag: 'PPT Converter',
+    buildSuccessResult: (result) => {
+      result.downloadId = downloadId;
+      result.downloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.pptx`;
+      result.excelDownloadId = downloadId.replace(/\.pptx$/i, '.xlsx');
+      result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
+      result.customName = customTitle;
+      return result;
+    }
+  };
 
-    const resultJsonPath = outputPath + '.json';
-    let result = null;
-
-    if (fs.existsSync(resultJsonPath)) {
-      try {
-        result = JSON.parse(fs.readFileSync(resultJsonPath, 'utf8'));
-        try { fs.unlinkSync(resultJsonPath); } catch (_) {}
-      } catch (fErr) {
-        console.warn('[PPT Converter] Result file parse notice:', fErr.message);
+  if (req.body.async === 'true' || req.query.async === 'true') {
+    pruneConversionJobs();
+    const jobId = `ppt-${baseToken}`;
+    conversionJobs.set(jobId, { status: 'processing', createdAt: Date.now(), updatedAt: Date.now() });
+    runConversionJob(jobConfig, (errMsg, finalResult) => {
+      if (errMsg) {
+        conversionJobs.set(jobId, { status: 'error', message: errMsg, createdAt: Date.now(), updatedAt: Date.now() });
+      } else {
+        conversionJobs.set(jobId, { status: 'done', result: finalResult, createdAt: Date.now(), updatedAt: Date.now() });
       }
-    }
+    });
+    return res.status(202).json({ jobId, status: 'processing' });
+  }
 
-    if (!result && stdout && stdout.trim()) {
-      try {
-        result = JSON.parse(stdout.trim());
-      } catch (_) {}
-    }
-
-    if (err || (result && !result.success)) {
-      let errMsg = (result && result.error) || (stderr && stderr.trim()) || (err && err.message) || 'Conversion processing failed.';
-      if (err && err.code === 'ENOENT') {
-        errMsg = `Python runtime (${pythonBin}) was not found on this server. Please install python3.`;
-      } else if (errMsg.includes('No module named') && errMsg.includes('pptx')) {
-        errMsg = 'Missing required python-pptx library on server. Please run: pip install python-pptx Pillow openpyxl xlrd';
-      }
-      console.error('[PPT Converter Error]', errMsg, stderr);
-      return res.status(500).json({ message: errMsg });
-    }
-
-    if (!result) {
-      return res.status(500).json({ message: 'Conversion completed but output result was empty.' });
-    }
-
-    result.downloadId = downloadId;
-    result.downloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.pptx`;
-    result.excelDownloadId = downloadId.replace(/\.pptx$/i, '.xlsx');
-    result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
-    result.customName = customTitle;
-    res.json(result);
+  runConversionJob(jobConfig, (errMsg, finalResult) => {
+    if (errMsg) return res.status(500).json({ message: errMsg });
+    res.json(finalResult);
   });
 });
 
@@ -1230,48 +1296,44 @@ app.post('/api/excel-converter/convert', auth, upload.single('file'), (req, res)
     args.push('--sheet', String(req.body.sheetName));
   }
 
-  execFile(pythonBin, args, { maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
-    try { fs.unlinkSync(inputPath); } catch (_) {}
+  const jobConfig = {
+    pythonBin,
+    args,
+    outputPath,
+    cleanupPaths: [inputPath],
+    missingModuleHint: {
+      module: 'openpyxl',
+      message: 'Missing required openpyxl library on server. Please run: pip install openpyxl'
+    },
+    defaultError: 'Excel conversion processing failed.',
+    logTag: 'Excel Converter',
+    buildSuccessResult: (result) => {
+      result.downloadId = downloadId;
+      result.excelDownloadId = downloadId;
+      result.downloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
+      result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
+      result.customName = customTitle;
+      return result;
+    }
+  };
 
-    const resultJsonPath = outputPath + '.json';
-    let result = null;
-
-    if (fs.existsSync(resultJsonPath)) {
-      try {
-        result = JSON.parse(fs.readFileSync(resultJsonPath, 'utf8'));
-        try { fs.unlinkSync(resultJsonPath); } catch (_) {}
-      } catch (fErr) {
-        console.warn('[Excel Converter] Result file parse notice:', fErr.message);
+  if (req.body.async === 'true' || req.query.async === 'true') {
+    pruneConversionJobs();
+    const jobId = `excel-${baseToken}`;
+    conversionJobs.set(jobId, { status: 'processing', createdAt: Date.now(), updatedAt: Date.now() });
+    runConversionJob(jobConfig, (errMsg, finalResult) => {
+      if (errMsg) {
+        conversionJobs.set(jobId, { status: 'error', message: errMsg, createdAt: Date.now(), updatedAt: Date.now() });
+      } else {
+        conversionJobs.set(jobId, { status: 'done', result: finalResult, createdAt: Date.now(), updatedAt: Date.now() });
       }
-    }
+    });
+    return res.status(202).json({ jobId, status: 'processing' });
+  }
 
-    if (!result && stdout && stdout.trim()) {
-      try {
-        result = JSON.parse(stdout.trim());
-      } catch (_) {}
-    }
-
-    if (err || (result && !result.success)) {
-      let errMsg = (result && result.error) || (stderr && stderr.trim()) || (err && err.message) || 'Excel conversion processing failed.';
-      if (err && err.code === 'ENOENT') {
-        errMsg = `Python runtime (${pythonBin}) was not found on this server. Please install python3.`;
-      } else if (errMsg.includes('No module named') && errMsg.includes('openpyxl')) {
-        errMsg = 'Missing required openpyxl library on server. Please run: pip install openpyxl';
-      }
-      console.error('[Excel Converter Error]', errMsg, stderr);
-      return res.status(500).json({ message: errMsg });
-    }
-
-    if (!result) {
-      return res.status(500).json({ message: 'Conversion completed but output result was empty.' });
-    }
-
-    result.downloadId = downloadId;
-    result.excelDownloadId = downloadId;
-    result.downloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
-    result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
-    result.customName = customTitle;
-    res.json(result);
+  runConversionJob(jobConfig, (errMsg, finalResult) => {
+    if (errMsg) return res.status(500).json({ message: errMsg });
+    res.json(finalResult);
   });
 });
 

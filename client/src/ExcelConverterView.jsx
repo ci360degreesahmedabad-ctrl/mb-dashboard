@@ -199,11 +199,32 @@ export default function ExcelConverterView() {
       if (selectedSheet) {
         fd.append('sheetName', selectedSheet);
       }
+      fd.append('async', 'true');
 
       const res = await api.post('/excel-converter/convert', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 180000
+        timeout: 300000
       });
+
+      let finalData = res.data;
+      if (finalData?.jobId && finalData?.status === 'processing') {
+        const jobId = finalData.jobId;
+        const maxPolls = 300; // up to 10 minutes
+        for (let i = 0; i < maxPolls; i++) {
+          await new Promise(r => setTimeout(r, 2000));
+          const poll = await api.get(`/excel-converter/jobs/${encodeURIComponent(jobId)}`, { timeout: 30000 });
+          if (poll.data?.status === 'done') {
+            finalData = poll.data.result;
+            break;
+          }
+          if (poll.data?.status === 'error') {
+            throw new Error(poll.data.message || 'Excel conversion failed.');
+          }
+          if (i === maxPolls - 1) {
+            throw new Error('Excel conversion took longer than 10 minutes. Please try a smaller file.');
+          }
+        }
+      }
 
       clearInterval(pInterval);
       setProgressPercent(100);
@@ -211,9 +232,9 @@ export default function ExcelConverterView() {
       setProgressMessage('Standardized Master Excel ready to export!');
 
       setTimeout(() => {
-        setConversionResult(res.data);
-        if (res.data?.customName) {
-          setCustomFileName(res.data.customName);
+        setConversionResult(finalData);
+        if (finalData?.customName) {
+          setCustomFileName(finalData.customName);
         }
         setConverting(false);
       }, 400);
