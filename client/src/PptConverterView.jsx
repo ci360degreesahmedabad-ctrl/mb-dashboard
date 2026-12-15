@@ -208,35 +208,66 @@ export default function PptConverterView() {
     setError(null);
     setConverting(true);
     setProgressStep(1);
-    setProgressPercent(15);
-    setProgressMessage('Uploading PowerPoint presentation...');
-
-    const pInterval = setInterval(() => {
-      setProgressPercent(prev => {
-        if (prev < 40) return prev + 8;
-        if (prev < 75) return prev + 4;
-        if (prev < 90) return prev + 1;
-        return prev;
-      });
-    }, 400);
-
-    setTimeout(() => {
-      setProgressStep(2);
-      setProgressMessage(
-        companionExcelFile
-          ? 'Extracting billboard photos & matching companion Excel availability & coordinates...'
-          : 'Extracting billboard photos, specs & location descriptions...'
-      );
-    }, 1200);
-
-    setTimeout(() => {
-      setProgressStep(3);
-      setProgressMessage('Populating Media Buzz Master PowerPoint & generating standardized Excel...');
-    }, 2800);
+    setProgressPercent(2);
+    setProgressMessage('Preparing PowerPoint upload...');
 
     try {
       const fd = new FormData();
-      fd.append('file', pptFile);
+      const CHUNK_THRESHOLD = 4 * 1024 * 1024; // 4 MB
+      const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB per chunk
+
+      if (pptFile.size > CHUNK_THRESHOLD) {
+        const uploadId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const totalChunks = Math.ceil(pptFile.size / CHUNK_SIZE);
+        let assembledFileName = '';
+
+        for (let idx = 0; idx < totalChunks; idx++) {
+          const start = idx * CHUNK_SIZE;
+          const end = Math.min(pptFile.size, start + CHUNK_SIZE);
+          const blob = pptFile.slice(start, end);
+
+          let chunkRes = null;
+          let lastErr = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const chunkFd = new FormData();
+              chunkFd.append('uploadId', uploadId);
+              chunkFd.append('chunkIndex', String(idx));
+              chunkFd.append('totalChunks', String(totalChunks));
+              chunkFd.append('originalName', pptFile.name);
+              chunkFd.append('chunk', blob, pptFile.name);
+
+              chunkRes = await api.post('/ppt-converter/upload-chunk', chunkFd, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: 120000
+              });
+              lastErr = null;
+              break;
+            } catch (cErr) {
+              lastErr = cErr;
+              if (attempt < 2) await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+            }
+          }
+          if (lastErr) throw lastErr;
+
+          const uploadPct = Math.round(((idx + 1) / totalChunks) * 100);
+          setProgressPercent(Math.max(2, Math.round(uploadPct * 0.5)));
+          setProgressMessage(`Uploading presentation (${uploadPct}% • part ${idx + 1}/${totalChunks})...`);
+
+          if (chunkRes?.data?.ready && chunkRes.data?.uploadedFile) {
+            assembledFileName = chunkRes.data.uploadedFile;
+          }
+        }
+
+        if (!assembledFileName) {
+          throw new Error('Failed to assemble uploaded presentation on server.');
+        }
+        fd.append('uploadedFile', assembledFileName);
+        fd.append('originalName', pptFile.name);
+      } else {
+        fd.append('file', pptFile);
+      }
+
       if (companionExcelFile) {
         fd.append('excelFile', companionExcelFile);
         if (companionColumnMapping && Object.keys(companionColumnMapping).length > 0) {
@@ -254,20 +285,32 @@ export default function PptConverterView() {
       }
       fd.append('async', 'true');
 
+      setProgressStep(2);
+      setProgressPercent(52);
+      setProgressMessage(
+        companionExcelFile
+          ? 'Extracting billboard photos & matching companion Excel availability & coordinates...'
+          : 'Extracting billboard photos, specs & location descriptions...'
+      );
+
       const res = await api.post('/ppt-converter/convert', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 0,
         onUploadProgress: (evt) => {
-          if (evt.total) {
-            const pct = Math.min(45, Math.round((evt.loaded / evt.total) * 45));
-            setProgressPercent(pct);
-            setProgressMessage(`Uploading presentation (${Math.round((evt.loaded / evt.total) * 100)}%)...`);
+          if (pptFile.size <= CHUNK_THRESHOLD && evt.total) {
+            const uploadPct = Math.round((evt.loaded / evt.total) * 100);
+            setProgressPercent(Math.max(2, Math.round(uploadPct * 0.5)));
+            setProgressMessage(`Uploading presentation (${uploadPct}%)...`);
           }
         }
       });
 
       let finalData = res.data;
       if (finalData?.jobId && finalData?.status === 'processing') {
+        setProgressStep(3);
+        setProgressPercent(60);
+        setProgressMessage('Populating Media Buzz Master PowerPoint & generating standardized Excel...');
+
         const jobId = finalData.jobId;
         const maxPolls = 300; // up to 10 minutes
         for (let i = 0; i < maxPolls; i++) {
@@ -280,13 +323,13 @@ export default function PptConverterView() {
           if (poll.data?.status === 'error') {
             throw new Error(poll.data.message || 'PowerPoint conversion failed.');
           }
+          setProgressPercent(prev => (prev < 95 ? Math.min(95, prev + 2) : prev));
           if (i === maxPolls - 1) {
             throw new Error('PowerPoint conversion took longer than 10 minutes. Please try splitting into smaller batches.');
           }
         }
       }
 
-      clearInterval(pInterval);
       setProgressPercent(100);
       setProgressStep(4);
       setProgressMessage('PowerPoint conversion completed successfully!');
@@ -301,7 +344,6 @@ export default function PptConverterView() {
       }, 500);
 
     } catch (err) {
-      clearInterval(pInterval);
       setConverting(false);
       setProgressStep(0);
       setProgressPercent(0);

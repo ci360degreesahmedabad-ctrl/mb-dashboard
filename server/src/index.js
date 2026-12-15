@@ -1176,16 +1176,60 @@ app.get(['/api/ppt-converter/jobs/:jobId', '/api/excel-converter/jobs/:jobId'], 
   return res.json({ status: 'processing' });
 });
 
+app.post('/api/ppt-converter/upload-chunk', auth, converterUpload.single('chunk'), (req, res) => {
+  const chunkFile = req.file;
+  if (!chunkFile) {
+    return res.status(400).json({ message: 'No upload chunk received.' });
+  }
+  const rawId = String(req.body.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const chunkIndex = Number(req.body.chunkIndex);
+  const totalChunks = Number(req.body.totalChunks);
+  const originalName = String(req.body.originalName || 'presentation.pptx');
+  if (!rawId || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks < 1 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+    try { fs.unlinkSync(chunkFile.path); } catch (_) {}
+    return res.status(400).json({ message: 'Invalid chunk metadata.' });
+  }
+
+  const ext = path.extname(originalName).toLowerCase() || '.pptx';
+  const partPath = path.join(uploadDir, `chunk_${rawId}.part`);
+  const finalName = `chunk_${rawId}${ext}`;
+  const finalPath = path.join(uploadDir, finalName);
+
+  try {
+    const chunkBuf = fs.readFileSync(chunkFile.path);
+    if (chunkIndex === 0) {
+      fs.writeFileSync(partPath, chunkBuf);
+    } else {
+      fs.appendFileSync(partPath, chunkBuf);
+    }
+    try { fs.unlinkSync(chunkFile.path); } catch (_) {}
+
+    if (chunkIndex === totalChunks - 1) {
+      fs.renameSync(partPath, finalPath);
+      return res.json({ ready: true, uploadedFile: finalName, originalName });
+    }
+    return res.json({ ready: false, chunkIndex });
+  } catch (err) {
+    try { fs.unlinkSync(chunkFile.path); } catch (_) {}
+    console.error('[PPT Chunk Upload Error]', err.message);
+    return res.status(500).json({ message: 'Failed to store upload chunk: ' + err.message });
+  }
+});
+
 app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
   const mainFile = req.files?.file?.[0] || req.file;
-  if (!mainFile) {
+  const uploadedFileName = req.body?.uploadedFile ? path.basename(String(req.body.uploadedFile)) : '';
+  const uploadedFilePath = uploadedFileName ? path.join(uploadDir, uploadedFileName) : '';
+  const hasAssembledFile = uploadedFileName && uploadedFileName.startsWith('chunk_') && fs.existsSync(uploadedFilePath);
+
+  if (!mainFile && !hasAssembledFile) {
     return res.status(400).json({ message: 'No PowerPoint presentation uploaded.' });
   }
 
   const companionFile = req.files?.excelFile?.[0] || null;
 
-  const inputPath = mainFile.path;
-  const originalName = mainFile.originalname || '';
+  const inputPath = mainFile ? mainFile.path : uploadedFilePath;
+  const originalName = mainFile ? (mainFile.originalname || '') : String(req.body.originalName || uploadedFileName);
   const lowerName = originalName.toLowerCase();
   const isSupported = lowerName.endsWith('.pptx') || lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls');
 
