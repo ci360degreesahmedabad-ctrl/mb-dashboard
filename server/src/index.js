@@ -1056,10 +1056,15 @@ const handleInspectExcel = (req, res) => {
   });
 };
 
-app.post(['/api/ppt-converter/inspect-excel', '/api/excel-converter/inspect-excel'], auth, upload.single('file'), handleInspectExcel);
+app.post(['/api/ppt-converter/inspect-excel', '/api/excel-converter/inspect-excel'], auth, converterUpload.single('file'), handleInspectExcel);
 
 // Shared multi-upload handler for PPT converter (supports primary presentation and companion Excel)
-const pptMultiUpload = upload.fields([
+const converterMaxMb = Math.max(Number(process.env.MAX_UPLOAD_MB || 200), 200);
+const converterUpload = multer({
+  storage: uploadStorage,
+  limits: { fileSize: converterMaxMb * 1024 * 1024 }
+});
+const pptMultiUpload = converterUpload.fields([
   { name: 'file', maxCount: 1 },
   { name: 'excelFile', maxCount: 1 }
 ]);
@@ -1246,7 +1251,7 @@ app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
 });
 
 // Dedicated Excel Converter endpoint
-app.post('/api/excel-converter/convert', auth, upload.single('file'), (req, res) => {
+app.post('/api/excel-converter/convert', auth, converterUpload.single('file'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ message: 'No Excel file uploaded.' });
   }
@@ -4578,7 +4583,9 @@ app.use((err, req, res, next) => {
   console.error(`[Express Error] ${req.method} ${req.originalUrl || req.url}:`, err);
   if (res.headersSent) return next(err);
   if (err.code === 'LIMIT_FILE_SIZE') {
-    const maxMb = Number(process.env.MAX_UPLOAD_MB || 200);
+    const url = req.originalUrl || req.url || '';
+    const isConverter = url.includes('/ppt-converter/') || url.includes('/excel-converter/');
+    const maxMb = isConverter ? converterMaxMb : Number(process.env.MAX_UPLOAD_MB || 200);
     return res.status(413).json({ message: `Uploaded file exceeds the ${maxMb} MB server limit.` });
   }
   if (err.name === 'MulterError') {
