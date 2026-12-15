@@ -133,7 +133,7 @@ const uploadStorage = multer.diskStorage({
 });
 const upload = multer({
   storage: uploadStorage,
-  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 50) * 1024 * 1024 }
+  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 250) * 1024 * 1024 }
 });
 const entities={
  sites:{table:'sites',order:'LENGTH(site_code) ASC, site_code ASC, id ASC'},clients:{table:'clients',order:'id DESC'},campaigns:{table:'campaigns',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'},validations:{table:'validations',order:'id DESC'},electricity:{table:'electricity',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'},vendors:{table:'vendors',order:'id DESC'},'vendor-jobs':{table:'vendor_jobs',order:'id DESC'},proposals:{table:'proposals',order:'id DESC'},invoices:{table:'invoices',order:'id DESC'},occupancy:{table:'occupancy_records',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'}
@@ -4572,6 +4572,22 @@ if (clientDist) {
   console.warn('Frontend build dist folder not found. API routes are active.');
   app.get('/', (req, res) => res.json({ status: 'API is running', endpoints: '/api/health' }));
 }
+
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  console.error(`[Express Error] ${req.method} ${req.originalUrl || req.url}:`, err);
+  if (res.headersSent) return next(err);
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    const maxMb = Number(process.env.MAX_UPLOAD_MB || 250);
+    return res.status(413).json({ message: `Uploaded file exceeds the ${maxMb} MB server limit.` });
+  }
+  if (err.name === 'MulterError') {
+    return res.status(400).json({ message: `Upload error: ${err.message}` });
+  }
+  return res.status(err.status || err.statusCode || 500).json({
+    message: err.message || 'Internal server error'
+  });
+});
 
 const server = (typeof PORT === 'number')
   ? app.listen(PORT, () => console.log(`Site Control API & Web App listening on port ${PORT}`))
