@@ -133,7 +133,7 @@ const uploadStorage = multer.diskStorage({
 });
 const upload = multer({
   storage: uploadStorage,
-  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 250) * 1024 * 1024 }
+  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 200) * 1024 * 1024 }
 });
 const entities={
  sites:{table:'sites',order:'LENGTH(site_code) ASC, site_code ASC, id ASC'},clients:{table:'clients',order:'id DESC'},campaigns:{table:'campaigns',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'},validations:{table:'validations',order:'id DESC'},electricity:{table:'electricity',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'},vendors:{table:'vendors',order:'id DESC'},'vendor-jobs':{table:'vendor_jobs',order:'id DESC'},proposals:{table:'proposals',order:'id DESC'},invoices:{table:'invoices',order:'id DESC'},occupancy:{table:'occupancy_records',order:'LENGTH(site_code) ASC, site_code ASC, id DESC'}
@@ -4578,7 +4578,7 @@ app.use((err, req, res, next) => {
   console.error(`[Express Error] ${req.method} ${req.originalUrl || req.url}:`, err);
   if (res.headersSent) return next(err);
   if (err.code === 'LIMIT_FILE_SIZE') {
-    const maxMb = Number(process.env.MAX_UPLOAD_MB || 250);
+    const maxMb = Number(process.env.MAX_UPLOAD_MB || 200);
     return res.status(413).json({ message: `Uploaded file exceeds the ${maxMb} MB server limit.` });
   }
   if (err.name === 'MulterError') {
