@@ -1056,14 +1056,15 @@ const handleInspectExcel = (req, res) => {
   });
 };
 
-app.post(['/api/ppt-converter/inspect-excel', '/api/excel-converter/inspect-excel'], auth, converterUpload.single('file'), handleInspectExcel);
-
-// Shared multi-upload handler for PPT converter (supports primary presentation and companion Excel)
 const converterMaxMb = Math.max(Number(process.env.MAX_UPLOAD_MB || 200), 200);
 const converterUpload = multer({
   storage: uploadStorage,
   limits: { fileSize: converterMaxMb * 1024 * 1024 }
 });
+
+app.post(['/api/ppt-converter/inspect-excel', '/api/excel-converter/inspect-excel'], auth, converterUpload.single('file'), handleInspectExcel);
+
+// Shared multi-upload handler for PPT converter (supports primary presentation and companion Excel)
 const pptMultiUpload = converterUpload.fields([
   { name: 'file', maxCount: 1 },
   { name: 'excelFile', maxCount: 1 }
