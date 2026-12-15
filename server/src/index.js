@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';import cors from 'cors';import helmet from 'helmet';import path from 'path';import fs from 'fs';import multer from 'multer';import bcrypt from 'bcryptjs';import {fileURLToPath} from 'url';import * as xlsxModule from 'xlsx';import { execFile, execSync } from 'child_process';
+import express from 'express';import cors from 'cors';import helmet from 'helmet';import path from 'path';import fs from 'fs';import multer from 'multer';import bcrypt from 'bcryptjs';import {fileURLToPath} from 'url';import * as xlsxModule from 'xlsx';import { execFile, execSync, spawn } from 'child_process';
 const XLSX = xlsxModule.default || xlsxModule;
 try {
   if (XLSX.set_fs) XLSX.set_fs(fs);
@@ -43,7 +43,7 @@ app.use(express.json({limit:'10mb'}));
 registerPublicRoutes(app, { auth, admin, managerOrAdmin, notifySitesUpdated });
 app.use((req, res, next) => {
   const url = req.originalUrl || req.url || '';
-  const timeoutMs = (url.includes('/ppt-converter/') || url.includes('/excel-converter/')) ? 600000 : 25000;
+  const timeoutMs = (url.includes('/ppt-converter/') || url.includes('/excel-converter/')) ? 1800000 : 25000;
   res.setTimeout(timeoutMs, () => {
     if (!res.headersSent) {
       console.warn(`[Timeout] Request timed out: ${req.method} ${url}`);
@@ -1082,7 +1082,35 @@ function pruneConversionJobs() {
 }
 
 function runConversionJob({ pythonBin, args, outputPath, cleanupPaths, buildSuccessResult, missingModuleHint, defaultError, logTag }, onDone) {
-  execFile(pythonBin, args, { maxBuffer: 50 * 1024 * 1024, timeout: 600000 }, (err, stdout, stderr) => {
+  const child = spawn(pythonBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+  let stdout = '';
+  let stderr = '';
+  let settled = false;
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { child.kill('SIGKILL'); } catch (_) {}
+  }, 600000);
+
+  child.stdout?.on('data', (chunk) => {
+    if (stdout.length < MAX_CAPTURE_BYTES) {
+      stdout += chunk.toString('utf8');
+    }
+  });
+
+  child.stderr?.on('data', (chunk) => {
+    if (stderr.length < MAX_CAPTURE_BYTES) {
+      stderr += chunk.toString('utf8');
+    }
+  });
+
+  const finish = (err) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+
     for (const p of cleanupPaths) {
       if (p) { try { fs.unlinkSync(p); } catch (_) {} }
     }
@@ -1109,7 +1137,7 @@ function runConversionJob({ pythonBin, args, outputPath, cleanupPaths, buildSucc
       let errMsg = (result && result.error) || (stderr && stderr.trim()) || (err && err.message) || defaultError;
       if (err && err.code === 'ENOENT') {
         errMsg = `Python runtime (${pythonBin}) was not found on this server. Please install python3.`;
-      } else if (err && err.killed) {
+      } else if (timedOut) {
         errMsg = 'Conversion exceeded the 10-minute server processing limit. Please split very large presentations into smaller batches.';
       } else if (missingModuleHint && errMsg.includes('No module named') && errMsg.includes(missingModuleHint.module)) {
         errMsg = missingModuleHint.message;
@@ -1123,6 +1151,14 @@ function runConversionJob({ pythonBin, args, outputPath, cleanupPaths, buildSucc
     }
 
     onDone(null, buildSuccessResult(result));
+  };
+
+  child.on('error', (err) => finish(err));
+  child.on('close', (code) => {
+    if (code !== 0) {
+      return finish(new Error(`Conversion process exited with code ${code}`));
+    }
+    finish(null);
   });
 }
 

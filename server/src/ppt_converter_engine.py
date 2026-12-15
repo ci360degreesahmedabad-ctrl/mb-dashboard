@@ -2750,13 +2750,21 @@ def main():
             )
         # Write full result file to disk to prevent stdout buffer overflow
         result_json_path = args.output + '.json'
+        wrote_json_file = False
         try:
             with open(result_json_path, 'w', encoding='utf-8') as f:
                 json.dump(res, f, ensure_ascii=True)
+            wrote_json_file = True
         except Exception as fErr:
             sys.stderr.write(f"[PPT Engine] Notice writing result file: {fErr}\n")
-            
-        print(json.dumps(res, ensure_ascii=True))
+
+        if wrote_json_file:
+            print(json.dumps({
+                'success': bool(res.get('success')),
+                'resultFile': result_json_path
+            }, ensure_ascii=True))
+        else:
+            print(json.dumps(res, ensure_ascii=True))
     except Exception as e:
         import traceback
         tb = traceback.format_exc()

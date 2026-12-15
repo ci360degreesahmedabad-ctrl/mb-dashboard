@@ -203,7 +203,14 @@ export default function ExcelConverterView() {
 
       const res = await api.post('/excel-converter/convert', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 300000
+        timeout: 0,
+        onUploadProgress: (evt) => {
+          if (evt.total) {
+            const pct = Math.min(45, Math.round((evt.loaded / evt.total) * 45));
+            setProgressPercent(pct);
+            setProgressMessage(`Uploading workbook (${Math.round((evt.loaded / evt.total) * 100)}%)...`);
+          }
+        }
       });
 
       let finalData = res.data;

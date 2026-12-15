@@ -256,7 +256,14 @@ export default function PptConverterView() {
 
       const res = await api.post('/ppt-converter/convert', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 300000
+        timeout: 0,
+        onUploadProgress: (evt) => {
+          if (evt.total) {
+            const pct = Math.min(45, Math.round((evt.loaded / evt.total) * 45));
+            setProgressPercent(pct);
+            setProgressMessage(`Uploading presentation (${Math.round((evt.loaded / evt.total) * 100)}%)...`);
+          }
+        }
       });
 
       let finalData = res.data;
