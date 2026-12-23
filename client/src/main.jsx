@@ -699,6 +699,57 @@ async function clearAllPhotoBlobs() {
   } catch {}
 }
 
+let offlinePrefetchRunning = false;
+async function prefetchSitePhotosToOfflineCache(siteList) {
+  if (offlinePrefetchRunning || !Array.isArray(siteList) || !siteList.length) return;
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  offlinePrefetchRunning = true;
+  try {
+    const urls = [];
+    const seen = new Set();
+    for (const s of siteList) {
+      const imgs = Array.isArray(s.ppt_images) ? s.ppt_images : [];
+      for (const u of imgs) {
+        if (typeof u === 'string' && u.trim() && !u.startsWith('data:') && !u.startsWith('blob:') && !seen.has(u)) {
+          seen.add(u);
+          urls.push(u);
+        }
+      }
+    }
+    const queue = [...urls];
+    const worker = async () => {
+      while (queue.length) {
+        const rawUrl = queue.shift();
+        if (!rawUrl) continue;
+        try {
+          const resolved = resolvePhotoUrl(rawUrl);
+          const existing = (await getCachedPhotoBlob(rawUrl)) || (resolved !== rawUrl ? await getCachedPhotoBlob(resolved) : null);
+          if (existing) continue;
+          const resp = await fetch(resolved);
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          if (!blob || !blob.size) continue;
+          const dataUrl = await new Promise((res, rej) => {
+            const fr = new FileReader();
+            fr.onload = () => res(fr.result);
+            fr.onerror = rej;
+            fr.readAsDataURL(blob);
+          });
+          if (dataUrl) {
+            photoPreviewCache.set(rawUrl, dataUrl);
+            photoPreviewCache.set(resolved, dataUrl);
+            await cachePhotoBlob(rawUrl, dataUrl);
+            if (resolved !== rawUrl) await cachePhotoBlob(resolved, dataUrl);
+          }
+        } catch {}
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  } finally {
+    offlinePrefetchRunning = false;
+  }
+}
+
 function unpackSite(s) {
   let f = s.flags;
   try {
@@ -2409,8 +2460,11 @@ function SitesView() {
     fileList.forEach(f => fd.append('files', f));
     const res = await api.post(`/sites/${siteId}/images${replace ? '?replace=true' : ''}`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
     const serverImgs = res.data?.images || [];
+    const addedImgs = Array.isArray(res.data?.addedImages)
+      ? res.data.addedImages
+      : (replace ? serverImgs : serverImgs.slice(-fileList.length));
     const siteCode = res.data?.site_code;
-    serverImgs.forEach((sUrl, idx) => {
+    addedImgs.forEach((sUrl, idx) => {
       if (localPreviews[idx]) {
         photoPreviewCache.set(sUrl, localPreviews[idx]);
       }
@@ -3461,6 +3515,7 @@ function PptView() {
       if (Array.isArray(sRes.data)) {
         const mapped = sRes.data.map(unpackSite);
         setSites(mapped);
+        prefetchSitePhotosToOfflineCache(mapped).catch(() => {});
 
         // Background sync: check if any sites have local photos that are missing on the server
         try {

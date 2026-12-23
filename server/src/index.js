@@ -69,8 +69,75 @@ app.use(['/uploads', '/api/uploads'], (req, res, next) => {
   next();
 }, serveUploads);
 
-// Explicit route for uploads with smart extension fallback & 404 guard (never return index.html for assets)
-app.get(['/uploads/:filename', '/api/uploads/:filename'], (req, res) => {
+async function ensureSiteMediaTable() {
+  try {
+    await q(`CREATE TABLE IF NOT EXISTS site_media (
+      filename VARCHAR(255) PRIMARY KEY,
+      mime_type VARCHAR(120) NOT NULL DEFAULT 'image/jpeg',
+      data LONGBLOB NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+  } catch (err) {
+    console.warn('[SiteMedia] Table init notice:', err.message);
+  }
+}
+
+function guessMimeFromName(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.avif') return 'image/avif';
+  return 'image/jpeg';
+}
+
+async function saveMediaToDb(filename, mimeType, filePath) {
+  if (!filename || !filePath) return;
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (!buf || !buf.length) return;
+    await q(
+      `INSERT INTO site_media (filename, mime_type, data, created_at)
+       VALUES (?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE mime_type = VALUES(mime_type), data = VALUES(data)`,
+      [path.basename(filename), mimeType || guessMimeFromName(filename), buf]
+    );
+  } catch (err) {
+    console.warn('[SiteMedia] Failed to persist media in DB:', filename, err.message);
+  }
+}
+
+async function backfillUploadsToDb() {
+  try {
+    await ensureSiteMediaTable();
+    if (!fs.existsSync(uploadDir)) return;
+    const files = fs.readdirSync(uploadDir);
+    for (const f of files) {
+      const fullPath = path.join(uploadDir, f);
+      try {
+        if (!fs.statSync(fullPath).isFile()) continue;
+        const ext = path.extname(f).toLowerCase();
+        if (['.xlsx', '.xls', '.pptx', '.ppt', '.csv', '.part', '.json'].includes(ext)) continue;
+        const existing = await q('SELECT filename FROM site_media WHERE filename=? LIMIT 1', [f]);
+        if (!existing.length) {
+          const buf = fs.readFileSync(fullPath);
+          if (buf && buf.length) {
+            await q(
+              'INSERT IGNORE INTO site_media (filename, mime_type, data, created_at) VALUES (?, ?, ?, NOW())',
+              [f, guessMimeFromName(f), buf]
+            );
+          }
+        }
+      } catch {}
+    }
+  } catch (err) {
+    console.warn('[SiteMedia] Backfill notice:', err.message);
+  }
+}
+
+// Explicit route for uploads with smart extension fallback & DB restore + 404 guard (never return index.html for assets)
+app.get(['/uploads/:filename', '/api/uploads/:filename'], async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   const rawFilename = path.basename(req.params.filename || '');
@@ -104,6 +171,27 @@ app.get(['/uploads/:filename', '/api/uploads/:filename'], (req, res) => {
       }
     }
   } catch {}
+
+  // Fallback: restore from MySQL site_media if disk uploads were cleared (e.g. after git push / redeploy)
+  try {
+    let rows = await q('SELECT filename, mime_type, data FROM site_media WHERE filename=? LIMIT 1', [rawFilename]);
+    if (!rows.length && baseNoExt) {
+      rows = await q('SELECT filename, mime_type, data FROM site_media WHERE filename LIKE ? LIMIT 1', [`${baseNoExt}%`]);
+    }
+    if (rows.length && rows[0].data) {
+      const row = rows[0];
+      const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+      try {
+        fs.mkdirSync(uploadDir, { recursive: true });
+        fs.writeFileSync(path.join(uploadDir, path.basename(row.filename || rawFilename)), buf);
+      } catch {}
+      res.setHeader('Content-Type', row.mime_type || guessMimeFromName(row.filename || rawFilename));
+      res.setHeader('Cache-Control', 'public, max-age=31536000');
+      return res.send(buf);
+    }
+  } catch (dbErr) {
+    console.warn('[SiteMedia] DB lookup notice:', dbErr.message);
+  }
 
   return res.status(404).type('text/plain').send('File not found');
 });
@@ -588,11 +676,15 @@ app.post('/api/sites/:id/images', auth, upload.array('files', 100), async (req, 
     if (Array.isArray(flags)) flags = { tags: flags };
     const shouldReplace = req.query.replace === 'true' || req.query.replace === '1' || req.body?.replace === 'true' || req.body?.replace === true;
     const existing = shouldReplace ? [] : (Array.isArray(flags.ppt_images) ? flags.ppt_images : []);
-    const urls = (req.files || []).map(f => `/uploads/${f.filename}`);
+    const uploadedFiles = req.files || [];
+    for (const f of uploadedFiles) {
+      await saveMediaToDb(f.filename, f.mimetype, f.path);
+    }
+    const urls = uploadedFiles.map(f => `/uploads/${f.filename}`);
     flags.ppt_images = shouldReplace ? urls : [...existing, ...urls];
     await q('UPDATE sites SET flags=?, updated_at=NOW() WHERE id=?', [JSON.stringify(flags), req.params.id]);
     notifySitesUpdated({ action: 'images', site_id: site.id, site_code: site.site_code });
-    res.json({ site_id: site.id, site_code: site.site_code, images: flags.ppt_images, replaced: shouldReplace });
+    res.json({ site_id: site.id, site_code: site.site_code, images: flags.ppt_images, addedImages: urls, replaced: shouldReplace });
   } catch (err) {
     console.error('Image upload error:', err);
     res.status(500).json({ message: 'Upload error: ' + err.message });
@@ -619,11 +711,15 @@ app.post('/api/sites/code/:site_code/images', auth, upload.array('files', 100), 
     if (Array.isArray(flags)) flags = { tags: flags };
     const shouldReplace = req.query.replace === 'true' || req.query.replace === '1' || req.body?.replace === 'true' || req.body?.replace === true;
     const existing = shouldReplace ? [] : (Array.isArray(flags.ppt_images) ? flags.ppt_images : []);
-    const urls = (req.files || []).map(f => `/uploads/${f.filename}`);
+    const uploadedFiles = req.files || [];
+    for (const f of uploadedFiles) {
+      await saveMediaToDb(f.filename, f.mimetype, f.path);
+    }
+    const urls = uploadedFiles.map(f => `/uploads/${f.filename}`);
     flags.ppt_images = shouldReplace ? urls : [...existing, ...urls];
     await q('UPDATE sites SET flags=?, updated_at=NOW() WHERE id=?', [JSON.stringify(flags), site.id]);
     notifySitesUpdated({ action: 'images', site_id: site.id, site_code: site.site_code });
-    res.json({ site_id: site.id, site_code: site.site_code, images: flags.ppt_images, replaced: shouldReplace });
+    res.json({ site_id: site.id, site_code: site.site_code, images: flags.ppt_images, addedImages: urls, replaced: shouldReplace });
   } catch (err) {
     console.error('Image upload by code error:', err);
     res.status(500).json({ message: 'Upload error: ' + err.message });
@@ -4866,8 +4962,9 @@ async function initDb() {
         await q(`DELETE FROM campaigns WHERE LOWER(TRIM(COALESCE(client, ''))) IN ('blank', 'vacant', 'unassigned', '', '-') OR LOWER(TRIM(COALESCE(client, ''))) LIKE 'blank%' OR LOWER(TRIM(COALESCE(client, ''))) LIKE 'vacant%'`);
       } catch (_) {}
 
-      // Synchronize site availability on startup
+      // Synchronize site availability on startup & persist existing upload files in DB
       await syncSiteAvailability();
+      backfillUploadsToDb().catch(() => {});
     } catch (seedErr) {
       console.warn('Site seed notice:', seedErr.message);
     }
