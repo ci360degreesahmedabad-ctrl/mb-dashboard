@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import api from './api';
+import api, { saveGeneratedFileToStorage } from './api';
 import ExcelJS from 'exceljs';
 import { attachMediaBuzzExcelHeader, attachMediaBuzzTermsAndConditions } from './excelLogo';
 import { getOverlappingSiteCodes, isCombinedSite } from './siteHierarchy';
@@ -164,12 +164,23 @@ async function exportCampaignDetailsExcel(rowsData, filters = {}) {
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const fname = `MediaBuzz_Campaign_Details_${new Date().toISOString().slice(0, 10)}.xlsx`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `MediaBuzz_Campaign_Details_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  a.download = fname;
   a.click();
   URL.revokeObjectURL(url);
+  saveGeneratedFileToStorage({
+    blob,
+    filename: fname,
+    category: 'excel',
+    title: `Campaign Details (${new Date().toISOString().slice(0, 10)})`,
+    meta: {
+      rows: Array.isArray(rowsData) ? rowsData.length : 0,
+      type: 'Campaign Details'
+    }
+  });
 }
 
 

@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from
 import ExcelJS from 'exceljs';
 import PptxGenJS from 'pptxgenjs';
 import { attachMediaBuzzExcelHeader, attachMediaBuzzTermsAndConditions, MEDIA_BUZZ_TERMS_TEXT } from './excelLogo';
-import api from './api';
+import api, { saveGeneratedFileToStorage } from './api';
 import CampaignDetailsView, { CampaignDetailsModal, SiteDetailsModal } from './CampaignDetailsView';
 import { defaultSettings } from './defaultSites';
 import { canonicalSiteCode, isCombinedSite, getSiteTypeTag, getConflictSummary, getOverlappingSiteCodes, SITE_PANELS } from './siteHierarchy';
@@ -1567,19 +1567,16 @@ async function makePpt(sites, pages = {}, fileName = `${getTodayPptDateStr()}.pp
 
   try {
     const siteCodes = (sites || []).map(s => s.site_code).filter(Boolean);
-    api.post('/storage', {
+    saveGeneratedFileToStorage({
+      blob: pptBlob,
+      filename: finalFileName,
       category: 'ppt',
       title: finalFileName.replace(/\.pptx$/i, '').replace(/[_-]/g, ' '),
-      filename: finalFileName,
-      file_size: `${Math.max(1, Math.round((sites?.length || 1) * 0.6))} MB`,
-      format: 'pptx',
-      meta_json: {
+      meta: {
         slides: (sites || []).length,
-        sites: siteCodes.slice(0, 8),
-        month: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-        generatedAt: new Date().toISOString()
+        sites: siteCodes.slice(0, 8)
       }
-    }).catch(() => {});
+    });
   } catch {}
 }
 
@@ -1714,6 +1711,16 @@ async function exportStyledExcel(rowsData, filename = `${getTodayPptDateStr()}.x
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   safeDownloadBlob(blob, finalFileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  saveGeneratedFileToStorage({
+    blob,
+    filename: finalFileName,
+    category: 'excel',
+    title: cleanTitle || finalFileName.replace(/\.xlsx$/i, '').replace(/[_-]+/g, ' '),
+    meta: {
+      rows: Array.isArray(rowsData) ? rowsData.length : 0,
+      type: cleanTitle || 'Excel Export'
+    }
+  });
 }
 
 
@@ -8152,6 +8159,16 @@ function OccupancyView() {
       a.download = `Campaign_Tracker_${viewTab}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
+      saveGeneratedFileToStorage({
+        blob,
+        filename: `Campaign_Tracker_${viewTab}.xlsx`,
+        category: 'excel',
+        title: `Campaign Tracker (${viewTab})`,
+        meta: {
+          rows: Array.isArray(filteredSites) ? filteredSites.length : 0,
+          type: 'Campaign Tracker'
+        }
+      });
     } catch (err) {
       console.error('Failed to export campaign tracker Excel:', err);
       alert('Could not generate Excel export.');
@@ -9355,26 +9372,16 @@ async function exportCampaignsExcel(rowsData, filename = 'MediaBuzz_Latest_Booki
   window.URL.revokeObjectURL(url);
 
   if (!skipStorageArchive) {
-    try {
-      const now = new Date();
-      const monthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-      const sizeStr = blob.size >= 1024 * 1024
-        ? `${(blob.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
-      api.post('/storage', {
-        category: 'excel',
-        title: String(filename || 'Exported_Excel').replace(/\.xlsx$/i, '').replace(/[_-]+/g, ' '),
-        filename: String(filename || 'Exported_Excel.xlsx'),
-        file_size: sizeStr,
-        format: 'xlsx',
-        meta_json: {
-          rows: Array.isArray(rowsData) ? rowsData.length : 0,
-          type: cleanTitle || 'Excel Export',
-          month: monthLabel,
-          generatedAt: now.toISOString()
-        }
-      }).catch(() => {});
-    } catch (e) {}
+    saveGeneratedFileToStorage({
+      blob,
+      filename: String(filename || 'Exported_Excel.xlsx'),
+      category: 'excel',
+      title: String(filename || 'Exported_Excel').replace(/\.xlsx$/i, '').replace(/[_-]+/g, ' '),
+      meta: {
+        rows: Array.isArray(rowsData) ? rowsData.length : 0,
+        type: cleanTitle || 'Excel Export'
+      }
+    });
   }
 }
 
@@ -11524,6 +11531,16 @@ async function exportElectricityExcel(rowsData, filename = 'MediaBuzz_Electricit
   a.download = filename;
   a.click();
   window.URL.revokeObjectURL(url);
+  saveGeneratedFileToStorage({
+    blob,
+    filename,
+    category: 'excel',
+    title: String(filename || 'Exported_Excel').replace(/\.xlsx$/i, '').replace(/[_-]+/g, ' '),
+    meta: {
+      rows: Array.isArray(rowsData) ? rowsData.length : 0,
+      type: 'Excel Export'
+    }
+  });
 }
 
 function getStorageItemMonthInfo(item) {
