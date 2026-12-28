@@ -11576,7 +11576,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
   const [category, setCategory] = useState(initialCategory);
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [sort, setSort] = useState('month_asc');
+  const [sort, setSort] = useState('newest');
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [uploadModal, setUploadModal] = useState(false);
   const [snapshotModal, setSnapshotModal] = useState(false);
