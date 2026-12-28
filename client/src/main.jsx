@@ -1576,13 +1576,14 @@ async function makePpt(sites, pages = {}, fileName = `${getTodayPptDateStr()}.pp
       meta_json: {
         slides: (sites || []).length,
         sites: siteCodes.slice(0, 8),
+        month: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
         generatedAt: new Date().toISOString()
       }
     }).catch(() => {});
   } catch {}
 }
 
-async function exportStyledExcel(rowsData, filename = `${getTodayPptDateStr()}.xlsx`, title = null) {
+async function exportStyledExcel(rowsData, filename = `${getTodayPptDateStr()}.xlsx`, title = null, skipStorageArchive = false) {
   const workbook = new ExcelJS.Workbook();
   const cleanTitle = title ? String(title).trim() : getTodayPptDateStr();
   const headerRowNum = 2;
@@ -9353,14 +9354,28 @@ async function exportCampaignsExcel(rowsData, filename = 'MediaBuzz_Latest_Booki
   a.click();
   window.URL.revokeObjectURL(url);
 
-  try {
-    api.post('/storage', {
-      category: 'excel',
-      name: filename,
-      type: 'xlsx',
-      size: `${Math.round(blob.size / 1024)} KB`
-    }).catch(() => {});
-  } catch (e) {}
+  if (!skipStorageArchive) {
+    try {
+      const now = new Date();
+      const monthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+      const sizeStr = blob.size >= 1024 * 1024
+        ? `${(blob.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
+      api.post('/storage', {
+        category: 'excel',
+        title: String(filename || 'Exported_Excel').replace(/\.xlsx$/i, '').replace(/[_-]+/g, ' '),
+        filename: String(filename || 'Exported_Excel.xlsx'),
+        file_size: sizeStr,
+        format: 'xlsx',
+        meta_json: {
+          rows: Array.isArray(rowsData) ? rowsData.length : 0,
+          type: cleanTitle || 'Excel Export',
+          month: monthLabel,
+          generatedAt: now.toISOString()
+        }
+      }).catch(() => {});
+    } catch (e) {}
+  }
 }
 
 function CampaignTrackerView() {
@@ -11511,12 +11526,40 @@ async function exportElectricityExcel(rowsData, filename = 'MediaBuzz_Electricit
   window.URL.revokeObjectURL(url);
 }
 
+function getStorageItemMonthInfo(item) {
+  const rawMonth = item?.meta?.month;
+  if (rawMonth && typeof rawMonth === 'string') {
+    const parsed = new Date(`1 ${rawMonth}`);
+    if (!isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = parsed.getMonth() + 1;
+      return {
+        key: `${y}-${String(m).padStart(2, '0')}`,
+        label: parsed.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+        shortLabel: parsed.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+        sortVal: y * 100 + m
+      };
+    }
+  }
+  const dt = item?.created_at ? new Date(item.created_at) : new Date();
+  const validDt = isNaN(dt.getTime()) ? new Date() : dt;
+  const y = validDt.getFullYear();
+  const m = validDt.getMonth() + 1;
+  return {
+    key: `${y}-${String(m).padStart(2, '0')}`,
+    label: validDt.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+    shortLabel: validDt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+    sortVal: y * 100 + m
+  };
+}
+
 function StorageVaultSection({ embedded = true, title = null, subtitle = null, initialCategory = 'all' }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [category, setCategory] = useState(initialCategory);
+  const [monthFilter, setMonthFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [sort, setSort] = useState('newest');
+  const [sort, setSort] = useState('month_desc');
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [uploadModal, setUploadModal] = useState(false);
   const [snapshotModal, setSnapshotModal] = useState(false);
@@ -11553,22 +11596,43 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
   const occCount = items.filter(i => i.category === 'occupancy').length;
   const otherCount = items.filter(i => !['ppt', 'excel', 'occupancy'].includes(i.category)).length;
 
+  const availableMonths = useMemo(() => {
+    const map = new Map();
+    items.forEach(i => {
+      const mi = getStorageItemMonthInfo(i);
+      if (!map.has(mi.key)) map.set(mi.key, mi);
+    });
+    return Array.from(map.values()).sort((a, b) => b.sortVal - a.sortVal);
+  }, [items]);
+
   const filtered = useMemo(() => {
     let list = items.filter(i => {
       if (category !== 'all' && i.category !== category) return false;
+      if (monthFilter !== 'ALL' && getStorageItemMonthInfo(i).key !== monthFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        const str = `${i.title || ''} ${i.filename || ''} ${JSON.stringify(i.meta || {})} ${i.format || ''}`.toLowerCase();
+        const mi = getStorageItemMonthInfo(i);
+        const str = `${i.title || ''} ${i.filename || ''} ${JSON.stringify(i.meta || {})} ${i.format || ''} ${mi.label}`.toLowerCase();
         if (!str.includes(q)) return false;
       }
       return true;
     });
 
-    if (sort === 'newest') list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    if (sort === 'month_desc') {
+      list.sort((a, b) => {
+        const diff = getStorageItemMonthInfo(b).sortVal - getStorageItemMonthInfo(a).sortVal;
+        return diff !== 0 ? diff : new Date(b.created_at) - new Date(a.created_at);
+      });
+    } else if (sort === 'month_asc') {
+      list.sort((a, b) => {
+        const diff = getStorageItemMonthInfo(a).sortVal - getStorageItemMonthInfo(b).sortVal;
+        return diff !== 0 ? diff : new Date(a.created_at) - new Date(b.created_at);
+      });
+    } else if (sort === 'newest') list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     else if (sort === 'oldest') list.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
     else if (sort === 'title') list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
     return list;
-  }, [items, category, search, sort]);
+  }, [items, category, monthFilter, search, sort]);
 
   const occItems = useMemo(() => {
     return items
@@ -11694,6 +11758,24 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
 
   async function handleDownload(item) {
     if (item.file_url) {
+      if (item.file_url.startsWith('/api/')) {
+        try {
+          const apiPath = item.file_url.replace(/^\/api/, '');
+          const res = await api.get(apiPath, { responseType: 'blob' });
+          const blobUrl = window.URL.createObjectURL(res.data);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = item.filename || 'download';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.URL.revokeObjectURL(blobUrl);
+          return;
+        } catch (err) {
+          alert('Download failed: ' + (err.response?.data?.message || err.message));
+          return;
+        }
+      }
       const a = document.createElement('a');
       a.href = item.file_url;
       a.download = item.filename || 'download';
@@ -11742,6 +11824,96 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
     alert(`Download initiated for ${item.title || item.filename}`);
   }
 
+  async function handleExportStorageExcel() {
+    if (!filtered.length) {
+      alert('No storage items available to export.');
+      return;
+    }
+    const buildRows = (list) => list.map((item, idx) => {
+      const mi = getStorageItemMonthInfo(item);
+      const m = item.meta || {};
+      const details = item.category === 'ppt'
+        ? (m.slides ? `${m.slides} Slides` : 'PPT Deck')
+        : item.category === 'excel'
+          ? `${m.rows ? `${m.rows} Rows` : 'Excel Sheet'}${m.type ? ` • ${m.type}` : ''}`
+          : item.category === 'occupancy'
+            ? `Rate: ${m.occupancyPct ?? m.occupancyRate ?? 0}% • Occupied: ${m.occupiedSites ?? '—'}/${m.totalSites ?? '—'}${m.revenue ? ` • ₹${Number(m.revenue).toLocaleString('en-IN')}` : ''}`
+            : 'Document';
+      return {
+        'SR NO': idx + 1,
+        'Month': mi.label,
+        'Category': item.category === 'ppt' ? 'PPT Deck' : item.category === 'excel' ? 'Excel Sheet' : item.category === 'occupancy' ? 'Occupancy Snapshot' : 'Document',
+        'Format': (item.format || 'FILE').toUpperCase(),
+        'Title': item.title || '',
+        'File Name': item.filename || '',
+        'Size': item.file_size || '—',
+        'Saved On': item.created_at ? new Date(item.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—',
+        'Details': details
+      };
+    });
+
+    const sortedMonthWise = [...filtered].sort((a, b) => {
+      const diff = getStorageItemMonthInfo(b).sortVal - getStorageItemMonthInfo(a).sortVal;
+      return diff !== 0 ? diff : new Date(b.created_at) - new Date(a.created_at);
+    });
+
+    if (monthFilter !== 'ALL') {
+      const mObj = availableMonths.find(x => x.key === monthFilter);
+      const mLabel = mObj ? mObj.label : monthFilter;
+      const fname = `MediaBuzz_Storage_${mLabel.replace(/\s+/g, '_')}.xlsx`;
+      await exportStyledExcel(buildRows(sortedMonthWise), fname, `Storage & Archives — ${mLabel}`, true);
+      return;
+    }
+
+    const wb = new ExcelJS.Workbook();
+    const writeSheet = (sheetName, rowsList) => {
+      const safeName = String(sheetName).replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Sheet';
+      const ws = wb.addWorksheet(safeName);
+      const cols = ['SR NO', 'Month', 'Category', 'Format', 'Title', 'File Name', 'Size', 'Saved On', 'Details'];
+      ws.addRow([`Media Buzz — Storage & Archives (${sheetName})`]);
+      ws.mergeCells(1, 1, 1, cols.length);
+      ws.getRow(1).font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+      ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      ws.getRow(1).height = 26;
+
+      const hdr = ws.addRow(cols);
+      hdr.eachCell(cell => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4F46E5' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      });
+      hdr.height = 22;
+
+      rowsList.forEach(r => {
+        ws.addRow(cols.map(c => r[c] ?? ''));
+      });
+      cols.forEach((c, idx) => {
+        const w = c === 'SR NO' ? 8 : c === 'Format' || c === 'Size' ? 12 : c === 'Title' || c === 'File Name' ? 34 : 20;
+        ws.getColumn(idx + 1).width = w;
+      });
+    };
+
+    writeSheet('All Months', buildRows(sortedMonthWise));
+    const byMonth = new Map();
+    sortedMonthWise.forEach(item => {
+      const mi = getStorageItemMonthInfo(item);
+      if (!byMonth.has(mi.shortLabel)) byMonth.set(mi.shortLabel, []);
+      byMonth.get(mi.shortLabel).push(item);
+    });
+    for (const [mShort, list] of byMonth.entries()) {
+      writeSheet(mShort, buildRows(list));
+    }
+
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `MediaBuzz_Storage_Archives_MonthWise.xlsx`;
+    a.click();
+    window.URL.revokeObjectURL(url);
+  }
+
   const defaultTitle = title || 'Document & Media Storage Vault';
   const defaultSubtitle = subtitle || 'Archive for generated presentations, exported Excel trackers, site occupancy records, and media attachments.';
 
@@ -11782,6 +11954,15 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
             {!isReadOnly && (
               <>
+                <button
+                  type="button"
+                  className="scooh-btn secondary"
+                  style={{ fontSize: '12px', padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(34,197,94,0.18)', border: '1px solid rgba(34,197,94,0.4)', color: '#4ade80' }}
+                  onClick={handleExportStorageExcel}
+                  title={monthFilter === 'ALL' ? 'Export all stored PPTs, Excels & snapshots month-wise to Excel' : 'Export selected month to Excel'}
+                >
+                  📊 {monthFilter === 'ALL' ? 'Export Excel (Month-wise)' : 'Export Month Excel'}
+                </button>
                 <button
                   type="button"
                   className="scooh-btn secondary"
@@ -11976,6 +12157,25 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
           />
 
           <select
+            value={monthFilter}
+            onChange={e => setMonthFilter(e.target.value)}
+            style={{
+              padding: '6px 12px',
+              borderRadius: '8px',
+              background: '#111925',
+              color: '#e2e8f0',
+              border: '1px solid #334155',
+              fontSize: '12px',
+              fontWeight: 600
+            }}
+          >
+            <option value="ALL">All Months ({items.length})</option>
+            {availableMonths.map(m => (
+              <option key={m.key} value={m.key}>{m.label}</option>
+            ))}
+          </select>
+
+          <select
             value={sort}
             onChange={e => setSort(e.target.value)}
             style={{
@@ -11988,6 +12188,8 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
               fontWeight: 600
             }}
           >
+            <option value="month_desc">Sort: Month-wise (Newest First)</option>
+            <option value="month_asc">Sort: Month-wise (Oldest First)</option>
             <option value="newest">Sort: Newest Upload / Generation</option>
             <option value="oldest">Sort: Oldest First</option>
             <option value="title">Sort: Title (A–Z)</option>
@@ -12092,6 +12294,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
                 <th style={{ width: '60px', textAlign: 'center' }}>Type</th>
                 <th style={{ minWidth: '220px' }}>Document / File Name</th>
                 <th style={{ minWidth: '130px' }}>Category</th>
+                <th style={{ minWidth: '110px' }}>Month</th>
                 <th style={{ minWidth: '200px' }}>Details & Metadata</th>
                 <th style={{ width: '100px', textAlign: 'right' }}>Size</th>
                 <th style={{ width: '120px' }}>Saved On</th>
@@ -12101,7 +12304,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={canDelete ? "8" : "7"} className="scooh-empty" style={{ padding: '36px 20px', textAlign: 'center' }}>
+                  <td colSpan={canDelete ? "9" : "8"} className="scooh-empty" style={{ padding: '36px 20px', textAlign: 'center' }}>
                     <div style={{ fontSize: '14px', fontWeight: 700, color: '#94a3b8' }}>No storage items found</div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
                       Generate a presentation, export an Excel sheet, or click "+ Upload File" above.
@@ -12156,6 +12359,11 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
                           {item.category === 'ppt' ? '📑 PPT Deck' :
                            item.category === 'excel' ? '📊 Excel Sheet' :
                            item.category === 'occupancy' ? '🏛️ Occupancy Snapshot' : '🗂️ Document'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="scooh-plate" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>
+                          {getStorageItemMonthInfo(item).shortLabel}
                         </span>
                       </td>
                       <td style={{ fontSize: '11.5px', color: '#cbd5e1' }}>

@@ -1312,6 +1312,72 @@ app.post('/api/ppt-converter/upload-chunk', auth, converterUpload.single('chunk'
   }
 });
 
+function formatBytesReadable(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  if (b >= 1024) return Math.round(b / 1024) + ' KB';
+  return b + ' B';
+}
+
+async function archiveConvertedOutput({ isExcelOnly, result, downloadId, customTitle, outputPath }) {
+  try {
+    const now = new Date();
+    const monthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const baseTitle = String(customTitle || 'Converted_MediaBuzz_Master_Format').replace(/[_-]+/g, ' ').trim();
+
+    if (isExcelOnly) {
+      const sizeStr = fs.existsSync(outputPath) ? formatBytesReadable(fs.statSync(outputPath).size) : '—';
+      const rowsCount = result.processedRows || result.totalRows || result.processedSlides || (Array.isArray(result.slides) ? result.slides.length : 0);
+      await q(
+        'INSERT INTO storage_archives (category, title, filename, file_url, file_size, format, meta_json, record_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "active", NOW(), NOW())',
+        [
+          'excel',
+          baseTitle,
+          result.downloadName || `${customTitle}.xlsx`,
+          `/api/excel-converter/download/${encodeURIComponent(downloadId)}`,
+          sizeStr,
+          'xlsx',
+          JSON.stringify({ rows: rowsCount, type: 'Excel Converter', month: monthLabel, generatedAt: now.toISOString() })
+        ]
+      );
+      return;
+    }
+
+    const pptSizeStr = fs.existsSync(outputPath) ? formatBytesReadable(fs.statSync(outputPath).size) : '—';
+    await q(
+      'INSERT INTO storage_archives (category, title, filename, file_url, file_size, format, meta_json, record_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "active", NOW(), NOW())',
+      [
+        'ppt',
+        baseTitle,
+        result.downloadName || `${customTitle}.pptx`,
+        `/api/ppt-converter/download/${encodeURIComponent(downloadId)}`,
+        pptSizeStr,
+        'pptx',
+        JSON.stringify({ slides: result.processedSlides || (Array.isArray(result.slides) ? result.slides.length : 0), month: monthLabel, generatedAt: now.toISOString() })
+      ]
+    );
+
+    const excelPath = outputPath.replace(/\.pptx$/i, '.xlsx');
+    if (result.excelDownloadId && fs.existsSync(excelPath)) {
+      const xlsSizeStr = formatBytesReadable(fs.statSync(excelPath).size);
+      await q(
+        'INSERT INTO storage_archives (category, title, filename, file_url, file_size, format, meta_json, record_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "active", NOW(), NOW())',
+        [
+          'excel',
+          `${baseTitle} (Excel)`,
+          result.excelDownloadName || `${customTitle}.xlsx`,
+          `/api/ppt-converter/download-excel/${encodeURIComponent(result.excelDownloadId)}`,
+          xlsSizeStr,
+          'xlsx',
+          JSON.stringify({ rows: result.processedSlides || (Array.isArray(result.slides) ? result.slides.length : 0), type: 'PPT Companion Excel', month: monthLabel, generatedAt: now.toISOString() })
+        ]
+      );
+    }
+  } catch (err) {
+    console.warn('[Storage Archive] Auto-save converted file notice:', err.message);
+  }
+}
+
 app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
   const mainFile = req.files?.file?.[0] || req.file;
   const uploadedFileName = req.body?.uploadedFile ? path.basename(String(req.body.uploadedFile)) : '';
@@ -1403,6 +1469,7 @@ app.post('/api/ppt-converter/convert', auth, pptMultiUpload, (req, res) => {
       result.excelDownloadId = downloadId.replace(/\.pptx$/i, '.xlsx');
       result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
       result.customName = customTitle;
+      archiveConvertedOutput({ isExcelOnly: false, result, downloadId, customTitle, outputPath });
       return result;
     }
   };
@@ -1495,6 +1562,7 @@ app.post('/api/excel-converter/convert', auth, converterUpload.single('file'), (
       result.downloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
       result.excelDownloadName = `${customTitle || 'Converted_MediaBuzz_Master_Format'}.xlsx`;
       result.customName = customTitle;
+      archiveConvertedOutput({ isExcelOnly: true, result, downloadId, customTitle, outputPath });
       return result;
     }
   };
@@ -4303,6 +4371,7 @@ app.post('/api/storage/upload', auth, notViewer, upload.single('file'), async (r
     const originalName = req.file.originalname || 'document';
     const ext = path.extname(originalName).toLowerCase();
     const fileUrl = `/uploads/${req.file.filename}`;
+    await saveMediaToDb(req.file.filename, req.file.mimetype, req.file.path);
 
     // Calculate readable size
     const bytes = req.file.size || 0;
