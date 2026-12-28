@@ -11559,7 +11559,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
   const [category, setCategory] = useState(initialCategory);
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [sort, setSort] = useState('month_desc');
+  const [sort, setSort] = useState('month_asc');
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [uploadModal, setUploadModal] = useState(false);
   const [snapshotModal, setSnapshotModal] = useState(false);
@@ -11602,7 +11602,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
       const mi = getStorageItemMonthInfo(i);
       if (!map.has(mi.key)) map.set(mi.key, mi);
     });
-    return Array.from(map.values()).sort((a, b) => b.sortVal - a.sortVal);
+    return Array.from(map.values()).sort((a, b) => a.sortVal - b.sortVal);
   }, [items]);
 
   const filtered = useMemo(() => {
@@ -11618,15 +11618,15 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
       return true;
     });
 
-    if (sort === 'month_desc') {
-      list.sort((a, b) => {
-        const diff = getStorageItemMonthInfo(b).sortVal - getStorageItemMonthInfo(a).sortVal;
-        return diff !== 0 ? diff : new Date(b.created_at) - new Date(a.created_at);
-      });
-    } else if (sort === 'month_asc') {
+    if (sort === 'month_asc') {
       list.sort((a, b) => {
         const diff = getStorageItemMonthInfo(a).sortVal - getStorageItemMonthInfo(b).sortVal;
         return diff !== 0 ? diff : new Date(a.created_at) - new Date(b.created_at);
+      });
+    } else if (sort === 'month_desc') {
+      list.sort((a, b) => {
+        const diff = getStorageItemMonthInfo(b).sortVal - getStorageItemMonthInfo(a).sortVal;
+        return diff !== 0 ? diff : new Date(b.created_at) - new Date(a.created_at);
       });
     } else if (sort === 'newest') list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     else if (sort === 'oldest') list.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
@@ -11824,8 +11824,9 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
     alert(`Download initiated for ${item.title || item.filename}`);
   }
 
-  async function handleExportStorageExcel() {
-    if (!filtered.length) {
+  async function handleExportStorageExcel(customList = null, customLabel = null) {
+    const sourceList = Array.isArray(customList) ? customList : filtered;
+    if (!sourceList.length) {
       alert('No storage items available to export.');
       return;
     }
@@ -11852,12 +11853,12 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
       };
     });
 
-    const sortedMonthWise = [...filtered].sort((a, b) => {
-      const diff = getStorageItemMonthInfo(b).sortVal - getStorageItemMonthInfo(a).sortVal;
-      return diff !== 0 ? diff : new Date(b.created_at) - new Date(a.created_at);
+    const sortedMonthWise = [...sourceList].sort((a, b) => {
+      const diff = getStorageItemMonthInfo(a).sortVal - getStorageItemMonthInfo(b).sortVal;
+      return diff !== 0 ? diff : new Date(a.created_at) - new Date(b.created_at);
     });
 
-    if (monthFilter !== 'ALL') {
+    if (monthFilter !== 'ALL' && !customList) {
       const mObj = availableMonths.find(x => x.key === monthFilter);
       const mLabel = mObj ? mObj.label : monthFilter;
       const fname = `MediaBuzz_Storage_${mLabel.replace(/\s+/g, '_')}.xlsx`;
@@ -11870,7 +11871,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
       const safeName = String(sheetName).replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Sheet';
       const ws = wb.addWorksheet(safeName);
       const cols = ['SR NO', 'Month', 'Category', 'Format', 'Title', 'File Name', 'Size', 'Saved On', 'Details'];
-      ws.addRow([`Media Buzz — Storage & Archives (${sheetName})`]);
+      ws.addRow([`Media Buzz — ${customLabel || 'Storage & Archives'} (${sheetName})`]);
       ws.mergeCells(1, 1, 1, cols.length);
       ws.getRow(1).font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
       ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
@@ -11909,7 +11910,8 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `MediaBuzz_Storage_Archives_MonthWise.xlsx`;
+    const prefix = customLabel ? customLabel.replace(/[^a-zA-Z0-9_-]+/g, '_') : 'Storage_Archives';
+    a.download = `MediaBuzz_${prefix}_MonthWise.xlsx`;
     a.click();
     window.URL.revokeObjectURL(url);
   }
@@ -11958,7 +11960,7 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
                   type="button"
                   className="scooh-btn secondary"
                   style={{ fontSize: '12px', padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(34,197,94,0.18)', border: '1px solid rgba(34,197,94,0.4)', color: '#4ade80' }}
-                  onClick={handleExportStorageExcel}
+                  onClick={() => handleExportStorageExcel()}
                   title={monthFilter === 'ALL' ? 'Export all stored PPTs, Excels & snapshots month-wise to Excel' : 'Export selected month to Excel'}
                 >
                   📊 {monthFilter === 'ALL' ? 'Export Excel (Month-wise)' : 'Export Month Excel'}
@@ -12188,8 +12190,8 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
               fontWeight: 600
             }}
           >
-            <option value="month_desc">Sort: Month-wise (Newest First)</option>
-            <option value="month_asc">Sort: Month-wise (Oldest First)</option>
+            <option value="month_asc">Sort: Month-wise (Jan → Dec)</option>
+            <option value="month_desc">Sort: Month-wise (Dec → Jan)</option>
             <option value="newest">Sort: Newest Upload / Generation</option>
             <option value="oldest">Sort: Oldest First</option>
             <option value="title">Sort: Title (A–Z)</option>
@@ -12276,171 +12278,267 @@ function StorageVaultSection({ embedded = true, title = null, subtitle = null, i
           </div>
         )}
 
-        <div className="scooh-tablewrap">
-          <table className="scooh-table">
-            <thead>
-              <tr>
+        {(() => {
+          const renderItemRow = (item) => {
+            const m = item.meta || {};
+            const isPpt = item.category === 'ppt' || ['pptx', 'ppt'].includes(item.format);
+            const isExcel = item.category === 'excel' || ['xlsx', 'xls', 'csv'].includes(item.format);
+            const isOcc = item.category === 'occupancy' || item.format === 'json';
+
+            const badgeBg = isPpt ? 'rgba(249,115,22,0.18)' : isExcel ? 'rgba(34,197,94,0.18)' : isOcc ? 'rgba(56,189,248,0.18)' : 'rgba(168,85,247,0.18)';
+            const badgeColor = isPpt ? '#fb923c' : isExcel ? '#4ade80' : isOcc ? '#38bdf8' : '#c084fc';
+            const badgeBorder = isPpt ? 'rgba(249,115,22,0.35)' : isExcel ? 'rgba(34,197,94,0.35)' : isOcc ? 'rgba(56,189,248,0.35)' : 'rgba(168,85,247,0.35)';
+
+            return (
+              <tr key={item.id} style={{ background: selectedIds.has(item.id) ? 'rgba(239,68,68,0.06)' : undefined }}>
                 {canDelete && (
-                  <th style={{ width: '42px', textAlign: 'center', padding: '10px 8px' }}>
+                  <td style={{ textAlign: 'center', padding: '10px 8px' }}>
                     <input
                       type="checkbox"
-                      checked={filtered.length > 0 && filtered.every(r => selectedIds.has(r.id))}
-                      onChange={toggleSelectAll}
-                      title={filtered.length > 0 && filtered.every(r => selectedIds.has(r.id)) ? 'Deselect all visible' : 'Select all visible'}
+                      checked={selectedIds.has(item.id)}
+                      onChange={() => toggleSelect(item.id)}
                       style={{ cursor: 'pointer', width: '15px', height: '15px' }}
                     />
-                  </th>
-                )}
-                <th style={{ width: '60px', textAlign: 'center' }}>Type</th>
-                <th style={{ minWidth: '220px' }}>Document / File Name</th>
-                <th style={{ minWidth: '130px' }}>Category</th>
-                <th style={{ minWidth: '110px' }}>Month</th>
-                <th style={{ minWidth: '200px' }}>Details & Metadata</th>
-                <th style={{ width: '100px', textAlign: 'right' }}>Size</th>
-                <th style={{ width: '120px' }}>Saved On</th>
-                <th style={{ minWidth: '140px', textAlign: 'center' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={canDelete ? "9" : "8"} className="scooh-empty" style={{ padding: '36px 20px', textAlign: 'center' }}>
-                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#94a3b8' }}>No storage items found</div>
-                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-                      Generate a presentation, export an Excel sheet, or click "+ Upload File" above.
-                    </div>
                   </td>
-                </tr>
-              ) : (
-                filtered.map(item => {
-                  const m = item.meta || {};
-                  const isPpt = item.category === 'ppt' || ['pptx', 'ppt'].includes(item.format);
-                  const isExcel = item.category === 'excel' || ['xlsx', 'xls', 'csv'].includes(item.format);
-                  const isOcc = item.category === 'occupancy' || item.format === 'json';
+                )}
+                <td style={{ textAlign: 'center' }}>
+                  <span className="scooh-badgechip" style={{ background: badgeBg, color: badgeColor, border: `1px solid ${badgeBorder}`, fontWeight: 800, fontSize: '10.5px' }}>
+                    {item.format ? item.format.toUpperCase() : 'FILE'}
+                  </span>
+                </td>
+                <td>
+                  <div style={{ fontWeight: 800, color: '#ffffff', fontSize: '13px' }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px', fontFamily: 'monospace' }}>
+                    {item.filename}
+                  </div>
+                </td>
+                <td>
+                  <span style={{
+                    textTransform: 'capitalize',
+                    fontSize: '12px',
+                    color: '#e2e8f0',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}>
+                    {item.category === 'ppt' ? '📑 PPT Deck' :
+                     item.category === 'excel' ? '📊 Excel Sheet' :
+                     item.category === 'occupancy' ? '🏛️ Occupancy Snapshot' : '🗂️ Document'}
+                  </span>
+                </td>
+                <td>
+                  <span className="scooh-plate" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>
+                    {getStorageItemMonthInfo(item).shortLabel}
+                  </span>
+                </td>
+                <td style={{ fontSize: '11.5px', color: '#cbd5e1' }}>
+                  {isPpt && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {m.slides && <span className="scooh-plate" style={{ fontSize: '10px' }}>{m.slides} Slides</span>}
+                    </div>
+                  )}
+                  {isExcel && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {m.rows && <span className="scooh-plate" style={{ fontSize: '10px' }}>{m.rows} Rows</span>}
+                      {m.type && <span style={{ color: '#4ade80' }}>{m.type}</span>}
+                    </div>
+                  )}
+                  {isOcc && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span className="scooh-badgechip" style={{ background: 'rgba(34,197,94,0.18)', color: '#4ade80', fontSize: '10px' }}>
+                        Rate: {m.occupancyRate ?? m.occupancyPct ?? '—'}%
+                      </span>
+                      <span style={{ color: '#cbd5e1' }}>
+                        Occupied: {m.occupiedSites ?? '—'}/{m.totalSites ?? '—'}
+                      </span>
+                      {m.revenue ? <span style={{ color: '#facc15' }}>{money(m.revenue)}</span> : null}
+                    </div>
+                  )}
+                  {!isPpt && !isExcel && !isOcc && (
+                    <span style={{ color: '#94a3b8' }}>Standard file</span>
+                  )}
+                </td>
+                <td style={{ textAlign: 'right', fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>
+                  {item.file_size || '—'}
+                </td>
+                <td style={{ fontSize: '11.5px', color: '#94a3b8' }}>
+                  {item.created_at ? new Date(item.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                </td>
+                <td>
+                  <div className="scooh-rowactions" style={{ justifyContent: 'center' }}>
+                    <button
+                      type="button"
+                      className="scooh-btn secondary"
+                      style={{ minHeight: '28px', padding: '0 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                      onClick={() => handleDownload(item)}
+                      title="Download or re-export file"
+                    >
+                      ⬇ Download
+                    </button>
+                    {isOcc && (
+                      <button
+                        type="button"
+                        className="scooh-btn ghost"
+                        style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px' }}
+                        onClick={() => setActiveOccItem(item)}
+                        title="View full snapshot breakdown"
+                      >
+                        👁 View
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className="scooh-iconbtn danger-icon"
+                        style={{ minHeight: '28px', width: '28px' }}
+                        onClick={() => handleDelete(item)}
+                        title="Delete file from storage"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          };
 
-                  const badgeBg = isPpt ? 'rgba(249,115,22,0.18)' : isExcel ? 'rgba(34,197,94,0.18)' : isOcc ? 'rgba(56,189,248,0.18)' : 'rgba(168,85,247,0.18)';
-                  const badgeColor = isPpt ? '#fb923c' : isExcel ? '#4ade80' : isOcc ? '#38bdf8' : '#c084fc';
-                  const badgeBorder = isPpt ? 'rgba(249,115,22,0.35)' : isExcel ? 'rgba(34,197,94,0.35)' : isOcc ? 'rgba(56,189,248,0.35)' : 'rgba(168,85,247,0.35)';
+          const renderSectionBlock = (secKey, secTitle, secIcon, secColor, secItems, emptyMsg) => {
+            const groupedByMonth = [];
+            const monthMap = new Map();
+            secItems.forEach(item => {
+              const mi = getStorageItemMonthInfo(item);
+              if (!monthMap.has(mi.key)) {
+                const entry = { monthInfo: mi, rows: [] };
+                monthMap.set(mi.key, entry);
+                groupedByMonth.push(entry);
+              }
+              monthMap.get(mi.key).rows.push(item);
+            });
 
-                  return (
-                    <tr key={item.id} style={{ background: selectedIds.has(item.id) ? 'rgba(239,68,68,0.06)' : undefined }}>
-                      {canDelete && (
-                        <td style={{ textAlign: 'center', padding: '10px 8px' }}>
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.has(item.id)}
-                            onChange={() => toggleSelect(item.id)}
-                            style={{ cursor: 'pointer', width: '15px', height: '15px' }}
-                          />
-                        </td>
-                      )}
-                      <td style={{ textAlign: 'center' }}>
-                        <span className="scooh-badgechip" style={{ background: badgeBg, color: badgeColor, border: `1px solid ${badgeBorder}`, fontWeight: 800, fontSize: '10.5px' }}>
-                          {item.format ? item.format.toUpperCase() : 'FILE'}
+            return (
+              <div key={secKey} style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{
+                  padding: '12px 20px',
+                  background: 'rgba(15,23,42,0.75)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  borderBottom: '1px solid rgba(255,255,255,0.06)'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '18px' }}>{secIcon}</span>
+                    <span style={{ fontWeight: 800, fontSize: '14px', color: '#f8fafc' }}>{secTitle}</span>
+                    <span className="scooh-badgechip" style={{ background: secColor, fontSize: '10.5px', fontWeight: 800 }}>
+                      {secItems.length} {secItems.length === 1 ? 'File' : 'Files'}
+                    </span>
+                  </div>
+                  {secItems.length > 0 && (
+                    <button
+                      type="button"
+                      className="scooh-btn ghost"
+                      style={{ fontSize: '11px', padding: '4px 10px', color: '#4ade80', borderColor: 'rgba(34,197,94,0.35)' }}
+                      onClick={() => handleExportStorageExcel(secItems, secTitle)}
+                    >
+                      📊 Export {secTitle} Excel
+                    </button>
+                  )}
+                </div>
+
+                {secItems.length === 0 ? (
+                  <div style={{ padding: '22px 20px', textAlign: 'center', color: '#64748b', fontSize: '12.5px' }}>
+                    {emptyMsg}
+                  </div>
+                ) : (
+                  groupedByMonth.map(group => (
+                    <div key={group.monthInfo.key}>
+                      <div style={{
+                        padding: '7px 20px',
+                        background: 'rgba(30,41,59,0.55)',
+                        borderBottom: '1px solid rgba(255,255,255,0.05)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontSize: '12px'
+                      }}>
+                        <span style={{ fontWeight: 800, color: '#93c5fd' }}>
+                          📅 {group.monthInfo.label}
                         </span>
-                      </td>
-                      <td>
-                        <div style={{ fontWeight: 800, color: '#ffffff', fontSize: '13px' }}>
-                          {item.title}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px', fontFamily: 'monospace' }}>
-                          {item.filename}
-                        </div>
-                      </td>
-                      <td>
-                        <span style={{
-                          textTransform: 'capitalize',
-                          fontSize: '12px',
-                          color: '#e2e8f0',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px'
-                        }}>
-                          {item.category === 'ppt' ? '📑 PPT Deck' :
-                           item.category === 'excel' ? '📊 Excel Sheet' :
-                           item.category === 'occupancy' ? '🏛️ Occupancy Snapshot' : '🗂️ Document'}
+                        <span style={{ color: '#94a3b8', fontSize: '11px', fontWeight: 600 }}>
+                          {group.rows.length} {group.rows.length === 1 ? 'item' : 'items'}
                         </span>
-                      </td>
-                      <td>
-                        <span className="scooh-plate" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>
-                          {getStorageItemMonthInfo(item).shortLabel}
-                        </span>
-                      </td>
-                      <td style={{ fontSize: '11.5px', color: '#cbd5e1' }}>
-                        {isPpt && (
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                            {m.slides && <span className="scooh-plate" style={{ fontSize: '10px' }}>{m.slides} Slides</span>}
-                          </div>
-                        )}
-                        {isExcel && (
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                            {m.rows && <span className="scooh-plate" style={{ fontSize: '10px' }}>{m.rows} Rows</span>}
-                            {m.type && <span style={{ color: '#4ade80' }}>{m.type}</span>}
-                          </div>
-                        )}
-                        {isOcc && (
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                            <span className="scooh-badgechip" style={{ background: 'rgba(34,197,94,0.18)', color: '#4ade80', fontSize: '10px' }}>
-                              Rate: {m.occupancyRate ?? '—'}%
-                            </span>
-                            <span style={{ color: '#cbd5e1' }}>
-                              Occupied: {m.occupiedSites ?? '—'}/{m.totalSites ?? '—'}
-                            </span>
-                            {m.revenue ? <span style={{ color: '#facc15' }}>{money(m.revenue)}</span> : null}
-                          </div>
-                        )}
-                        {!isPpt && !isExcel && !isOcc && (
-                          <span style={{ color: '#94a3b8' }}>Standard file</span>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right', fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>
-                        {item.file_size || '—'}
-                      </td>
-                      <td style={{ fontSize: '11.5px', color: '#94a3b8' }}>
-                        {item.created_at ? new Date(item.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
-                      </td>
-                      <td>
-                        <div className="scooh-rowactions" style={{ justifyContent: 'center' }}>
-                          <button
-                            type="button"
-                            className="scooh-btn secondary"
-                            style={{ minHeight: '28px', padding: '0 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                            onClick={() => handleDownload(item)}
-                            title="Download or re-export file"
-                          >
-                            ⬇ Download
-                          </button>
-                          {isOcc && (
-                            <button
-                              type="button"
-                              className="scooh-btn ghost"
-                              style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px' }}
-                              onClick={() => setActiveOccItem(item)}
-                              title="View full snapshot breakdown"
-                            >
-                              👁 View
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              type="button"
-                              className="scooh-iconbtn danger-icon"
-                              style={{ minHeight: '28px', width: '28px' }}
-                              onClick={() => handleDelete(item)}
-                              title="Delete file from storage"
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                      </div>
+                      <div className="scooh-tablewrap">
+                        <table className="scooh-table">
+                          <thead>
+                            <tr>
+                              {canDelete && (
+                                <th style={{ width: '42px', textAlign: 'center', padding: '10px 8px' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={group.rows.length > 0 && group.rows.every(r => selectedIds.has(r.id))}
+                                    onChange={() => {
+                                      const allSel = group.rows.every(r => selectedIds.has(r.id));
+                                      setSelectedIds(prev => {
+                                        const next = new Set(prev);
+                                        group.rows.forEach(r => allSel ? next.delete(r.id) : next.add(r.id));
+                                        return next;
+                                      });
+                                    }}
+                                    style={{ cursor: 'pointer', width: '15px', height: '15px' }}
+                                  />
+                                </th>
+                              )}
+                              <th style={{ width: '60px', textAlign: 'center' }}>Type</th>
+                              <th style={{ minWidth: '220px' }}>Document / File Name</th>
+                              <th style={{ minWidth: '130px' }}>Category</th>
+                              <th style={{ minWidth: '110px' }}>Month</th>
+                              <th style={{ minWidth: '200px' }}>Details & Metadata</th>
+                              <th style={{ width: '100px', textAlign: 'right' }}>Size</th>
+                              <th style={{ width: '120px' }}>Saved On</th>
+                              <th style={{ minWidth: '140px', textAlign: 'center' }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {group.rows.map(renderItemRow)}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            );
+          };
+
+          if (category === 'all') {
+            const pptItems = filtered.filter(i => i.category === 'ppt');
+            const excelItems = filtered.filter(i => i.category === 'excel');
+            const occFiltered = filtered.filter(i => i.category === 'occupancy');
+            const otherFiltered = filtered.filter(i => !['ppt', 'excel', 'occupancy'].includes(i.category));
+            return (
+              <div>
+                {renderSectionBlock('ppt', 'PPT Presentations', '📑', 'rgba(249,115,22,0.2)', pptItems, 'No PPT presentations stored yet.')}
+                {renderSectionBlock('excel', 'Excel Workbooks', '📊', 'rgba(34,197,94,0.2)', excelItems, 'No Excel workbooks stored yet.')}
+                {occFiltered.length > 0 && renderSectionBlock('occupancy', 'Occupancy Snapshots', '🏛️', 'rgba(56,189,248,0.2)', occFiltered, 'No occupancy snapshots stored.')}
+                {otherFiltered.length > 0 && renderSectionBlock('other', 'Uploaded Documents', '🗂️', 'rgba(168,85,247,0.2)', otherFiltered, 'No uploaded documents stored.')}
+              </div>
+            );
+          }
+
+          const singleMeta = {
+            ppt: { title: 'PPT Presentations', icon: '📑', color: 'rgba(249,115,22,0.2)', empty: 'No PPT presentations found.' },
+            excel: { title: 'Excel Workbooks', icon: '📊', color: 'rgba(34,197,94,0.2)', empty: 'No Excel workbooks found.' },
+            occupancy: { title: 'Occupancy Snapshots', icon: '🏛️', color: 'rgba(56,189,248,0.2)', empty: 'No occupancy snapshots found.' },
+            other: { title: 'Uploaded Documents', icon: '🗂️', color: 'rgba(168,85,247,0.2)', empty: 'No uploaded documents found.' }
+          }[category] || { title: 'Storage Files', icon: '🗄️', color: 'rgba(168,85,247,0.2)', empty: 'No storage items found.' };
+
+          return renderSectionBlock(category, singleMeta.title, singleMeta.icon, singleMeta.color, filtered, singleMeta.empty);
+        })()}
       </div>
 
       {/* Upload Modal */}
